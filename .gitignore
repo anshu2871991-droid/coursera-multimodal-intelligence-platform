@@ -24,7 +24,8 @@ htmlcov/
 .idea/
 
 # Generated data
-data/processed/
+data/processed/*
+!data/processed/learning_difficulty_summary.csv
 data/reviews.db
 data/asset_registry.db
 
