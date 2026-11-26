@@ -39,12 +39,62 @@ BACKUP_MODEL = "gemini-3.1-flash-lite"
 # ==================================================
 
 
+
 @lru_cache(maxsize=1)
 def get_collection():
 
     DATABASE_PATH.mkdir(parents=True, exist_ok=True)
 
-    db_file = DATABASE_PATH / "chroma.sqlite3"
+    client = chromadb.PersistentClient(
+        path=str(DATABASE_PATH)
+    )
+
+    # First, check whether the collection exists
+    try:
+        return client.get_collection(name=COLLECTION_NAME)
+
+    except Exception as first_error:
+
+        print("Collection missing. Starting evidence indexing...")
+
+        index_script = BASE_DIR / "ai" / "build_evidence_index.py"
+
+        if not index_script.exists():
+            raise FileNotFoundError(
+                f"Indexing script not found: {index_script}"
+            ) from first_error
+
+        # Build the collection
+        subprocess.run(
+            [sys.executable, str(index_script)],
+            cwd=str(BASE_DIR),
+            check=True
+        )
+
+        # Verify that indexing created the collection
+        try:
+            collection = client.get_collection(
+                name=COLLECTION_NAME
+            )
+
+            if collection.count() == 0:
+                raise RuntimeError(
+                    "Evidence collection exists but contains no records."
+                )
+
+            print(
+                "Evidence collection ready:",
+                collection.count(),
+                "records"
+            )
+
+            return collection
+
+        except Exception as final_error:
+            raise RuntimeError(
+                "ChromaDB collection initialization failed after indexing."
+            ) from final_error
+
 
     # Build the database automatically on a fresh Streamlit Cloud instance
     if not db_file.exists():
