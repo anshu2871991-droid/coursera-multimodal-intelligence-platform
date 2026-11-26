@@ -1,8 +1,8 @@
+
 import subprocess
 import sys
 import os
 import re
-import sys
 from pathlib import Path
 from functools import lru_cache
 
@@ -38,10 +38,15 @@ BACKUP_MODEL = "gemini-3.1-flash-lite"
 # 2. LOAD DATABASE AND EMBEDDING MODEL
 # ==================================================
 
-
-
 @lru_cache(maxsize=1)
 def get_collection():
+    """
+    Load the ChromaDB collection.
+
+    If the collection does not exist or is empty,
+    execute the evidence indexing script and verify
+    that the collection has records.
+    """
 
     DATABASE_PATH.mkdir(parents=True, exist_ok=True)
 
@@ -49,91 +54,75 @@ def get_collection():
         path=str(DATABASE_PATH)
     )
 
-    # First, check whether the collection exists
+    index_script = BASE_DIR / "ai" / "build_evidence_index.py"
+
+    if not index_script.exists():
+        raise FileNotFoundError(
+            f"Evidence indexing script not found: {index_script}"
+        )
+
+    collection = None
+
     try:
-        return client.get_collection(name=COLLECTION_NAME)
+        collection = client.get_collection(
+            name=COLLECTION_NAME
+        )
 
-    except Exception as first_error:
+    except Exception as error:
+        print(
+            "ChromaDB collection is not available:",
+            str(error)
+        )
 
-        print("Collection missing. Starting evidence indexing...")
+    # Build the index if the collection is missing
+    # or has no records.
+    if collection is None or collection.count() == 0:
 
-        index_script = BASE_DIR / "ai" / "build_evidence_index.py"
+        print("Building evidence index...")
 
-        if not index_script.exists():
-            raise FileNotFoundError(
-                f"Indexing script not found: {index_script}"
-            ) from first_error
-
-        # Build the collection
         subprocess.run(
             [sys.executable, str(index_script)],
             cwd=str(BASE_DIR),
             check=True
         )
 
-        # Verify that indexing created the collection
+        # Recreate the client after the indexing process.
+        client = chromadb.PersistentClient(
+            path=str(DATABASE_PATH)
+        )
+
         try:
             collection = client.get_collection(
                 name=COLLECTION_NAME
             )
 
-            if collection.count() == 0:
-                raise RuntimeError(
-                    "Evidence collection exists but contains no records."
-                )
-
-            print(
-                "Evidence collection ready:",
-                collection.count(),
-                "records"
-            )
-
-            return collection
-
-        except Exception as final_error:
+        except Exception as error:
             raise RuntimeError(
-                "ChromaDB collection initialization failed after indexing."
-            ) from final_error
+                "ChromaDB collection could not be loaded "
+                "after evidence indexing."
+            ) from error
 
+    record_count = collection.count()
 
-    # Build the database automatically on a fresh Streamlit Cloud instance
-    if not db_file.exists():
-
-        index_script = BASE_DIR / "ai" / "build_evidence_index.py"
-
-        if not index_script.exists():
-            raise FileNotFoundError(
-                f"Evidence indexing script not found: {index_script}"
-            )
-
-        print("Cloud database not found. Building evidence index...")
-
-        subprocess.run(
-            [sys.executable, str(index_script)],
-            cwd=str(BASE_DIR),
-            check=True
+    if record_count == 0:
+        raise RuntimeError(
+            "Evidence collection exists but contains no records."
         )
 
-        print("Cloud evidence indexing completed.")
-
-    client = chromadb.PersistentClient(
-        path=str(DATABASE_PATH)
+    print(
+        "Evidence collection ready:",
+        record_count,
+        "records"
     )
 
-    try:
-        return client.get_collection(name=COLLECTION_NAME)
-
-    except Exception as error:
-        raise RuntimeError(
-            "ChromaDB collection could not be loaded. "
-            "Check the Cloud indexing logs."
-        ) from error
-
+    return collection
 
 
 @lru_cache(maxsize=1)
 def get_embedding_model():
-    return SentenceTransformer("all-MiniLM-L6-v2")
+    return SentenceTransformer(
+        "all-MiniLM-L6-v2"
+    )
 
 
 # ==================================================
@@ -142,55 +131,85 @@ def get_embedding_model():
 
 def normalize_text(text):
     return re.sub(
-        r"\s+", " ", str(text).lower().strip()
+        r"\s+",
+        " ",
+        str(text).lower().strip()
     )
 
 
 def format_record(document, metadata, record_id):
+
     metadata = metadata or {}
 
     return {
         "reference": "",
         "text": str(document or ""),
+
         "source_id": str(
             metadata.get("source_id", record_id)
         ),
+
         "modality": metadata.get(
-            "modality", "unknown"
+            "modality",
+            "unknown"
         ),
+
         "topic_id": metadata.get(
-            "topic_id", "unassigned"
+            "topic_id",
+            "unassigned"
         ),
+
         "source_location": metadata.get(
             "source_location",
-            metadata.get("source_file", "Unknown source")
+            metadata.get(
+                "source_file",
+                "Unknown source"
+            )
         ),
+
         "source_file": metadata.get(
-            "source_file", ""
+            "source_file",
+            ""
         ),
+
         "start_seconds": metadata.get(
             "start_seconds"
         ),
+
         "end_seconds": metadata.get(
             "end_seconds"
         ),
+
         "topic_mapping_status": metadata.get(
-            "topic_mapping_status", ""
+            "topic_mapping_status",
+            ""
         ),
+
         "timestamp_status": metadata.get(
-            "timestamp_status", ""
+            "timestamp_status",
+            ""
         ),
-        "owner_id": metadata.get("owner_id"),
-        "access_level": metadata.get("access_level")
+
+        "owner_id": metadata.get(
+            "owner_id"
+        ),
+
+        "access_level": metadata.get(
+            "access_level"
+        )
     }
 
 
 def select_distinct_evidence(candidates, limit):
+
     selected = []
     seen = set()
 
     for item in candidates:
-        normalized = normalize_text(item["text"])
+
+        normalized = normalize_text(
+            item["text"]
+        )
 
         if not normalized or normalized in seen:
             continue
@@ -259,11 +278,17 @@ def build_permission_filter(current_user=None):
 
     return {
         "$or": [
-            {"access_level": "internal"},
+            {
+                "access_level": "internal"
+            },
             {
                 "$and": [
-                    {"access_level": "restricted"},
-                    {"owner_id": user["user_id"]}
+                    {
+                        "access_level": "restricted"
+                    },
+                    {
+                        "owner_id": user["user_id"]
+                    }
                 ]
             }
         ]
@@ -302,15 +327,22 @@ def get_quiz_evidence(topic_id, current_user=None):
 
     where_filter = build_where_filter(
         [
-            {"modality": "quiz_analytics"},
-            {"topic_id": topic_id}
+            {
+                "modality": "quiz_analytics"
+            },
+            {
+                "topic_id": topic_id
+            }
         ],
         current_user
     )
 
     results = collection.get(
         where=where_filter,
-        include=["documents", "metadatas"]
+        include=[
+            "documents",
+            "metadatas"
+        ]
     )
 
     evidence = []
@@ -344,12 +376,16 @@ def semantic_search(
     collection = get_collection()
 
     conditions = [
-        {"modality": modality}
+        {
+            "modality": modality
+        }
     ]
 
     if topic_id is not None:
         conditions.append(
-            {"topic_id": topic_id}
+            {
+                "topic_id": topic_id
+            }
         )
 
     if extra_conditions:
@@ -365,7 +401,9 @@ def semantic_search(
         include=[]
     )
 
-    available_count = len(existing["ids"])
+    available_count = len(
+        existing["ids"]
+    )
 
     if available_count == 0:
         return []
@@ -376,12 +414,17 @@ def semantic_search(
     ).tolist()
 
     results = collection.query(
-        query_embeddings=[embedding],
+        query_embeddings=[
+            embedding
+        ],
+
         n_results=min(
             candidate_limit,
             available_count
         ),
+
         where=where_filter,
+
         include=[
             "documents",
             "metadatas",
@@ -450,19 +493,22 @@ def get_visual_evidence(
 
     candidates = semantic_search(
         question=question,
+
         modality="video_visual_analysis",
+
         topic_id=topic_id,
+
         candidate_limit=10,
+
         extra_conditions=[
             {
-                "timestamp_status":
-                    "candidate_image_match"
+                "timestamp_status": "candidate_image_match"
             },
             {
-                "topic_mapping_status":
-                    "unique_range_match"
+                "topic_mapping_status": "unique_range_match"
             }
         ],
+
         current_user=current_user
     )
 
@@ -498,7 +544,9 @@ def filter_transcript_evidence(transcripts):
 
     for item in transcripts:
 
-        text = normalize_text(item["text"])
+        text = normalize_text(
+            item["text"]
+        )
 
         clean_text = re.sub(
             r"[^\w\s]",
@@ -550,13 +598,13 @@ def retrieve_evidence(
     # Validate user before any retrieval.
     get_effective_user(current_user)
 
-    # B. Retrieve quiz analytics.
+    # A. Retrieve quiz analytics.
     quiz = get_quiz_evidence(
         topic_id,
         current_user=current_user
     )
 
-    # C. Retrieve learner comments.
+    # B. Retrieve learner comments.
     comments = semantic_search(
         question,
         modality="learner_comment",
@@ -565,7 +613,7 @@ def retrieve_evidence(
         current_user=current_user
     )
 
-    # D. Retrieve video transcripts.
+    # C. Retrieve video transcripts.
     transcripts = semantic_search(
         question,
         modality="video_transcript",
@@ -574,7 +622,7 @@ def retrieve_evidence(
         current_user=current_user
     )
 
-    # E. Retrieve course documents.
+    # D. Retrieve course documents.
     documents = semantic_search(
         question,
         modality="course_document",
@@ -582,12 +630,12 @@ def retrieve_evidence(
         current_user=current_user
     )
 
-    # F. Filter generic transcript introductions.
+    # E. Filter generic transcript introductions.
     transcripts = filter_transcript_evidence(
         transcripts
     )
 
-    # G. Retrieve visual evidence when requested.
+    # F. Retrieve visual evidence when requested.
     wants_visuals = question_requests_visuals(
         question
     )
@@ -603,7 +651,7 @@ def retrieve_evidence(
             current_user=current_user
         )
 
-    # H. Define evidence priority.
+    # G. Define evidence priority.
     if wants_visuals:
 
         source_groups = [
@@ -621,7 +669,7 @@ def retrieve_evidence(
             documents
         ]
 
-    # I. Apply one global top_k limit.
+    # H. Apply one global top_k limit.
     evidence = []
     seen_text = set()
 
@@ -662,7 +710,7 @@ def retrieve_evidence(
 
             add_evidence(group[index])
 
-    # J. Assign unique citation references.
+    # I. Assign unique citation references.
     for index, item in enumerate(evidence, start=1):
         item["reference"] = f"E{index}"
 
@@ -723,14 +771,23 @@ def build_evidence_context(evidence):
 # 12. GEMINI API WITH FALLBACK
 # ==================================================
 
-    
-    api_key = os.getenv("GEMINI_API_KEY")
+def call_gemini(prompt):
 
-    # Read Streamlit Cloud secrets if environment variable is unavailable
+    api_key = os.getenv(
+        "GEMINI_API_KEY"
+    )
+
+    # Read Streamlit Cloud secrets if environment
+    # variable is unavailable.
     if not api_key:
+
         try:
             import streamlit as st
-            api_key = st.secrets.get("GEMINI_API_KEY")
+
+            api_key = st.secrets.get(
+                "GEMINI_API_KEY"
+            )
+
         except Exception:
             api_key = None
 
@@ -739,7 +796,6 @@ def build_evidence_context(evidence):
             "GEMINI_API_KEY is missing. Configure it in .env "
             "or Streamlit Cloud Secrets."
         )
-
 
     client = genai.Client(
         api_key=api_key
@@ -799,10 +855,13 @@ def build_evidence_context(evidence):
 def build_question_prompt(question, evidence):
 
     allowed_ids = ", ".join(
-        item["reference"] for item in evidence
+        item["reference"]
+        for item in evidence
     )
 
-    context = build_evidence_context(evidence)
+    context = build_evidence_context(
+        evidence
+    )
 
     return f"""
 You are an educational intelligence assistant.
@@ -860,10 +919,13 @@ def build_correction_prompt(
 ):
 
     allowed_ids = ", ".join(
-        item["reference"] for item in evidence
+        item["reference"]
+        for item in evidence
     )
 
-    context = build_evidence_context(evidence)
+    context = build_evidence_context(
+        evidence
+    )
 
     return f"""
 Correct the invalid citations in this report.
@@ -974,8 +1036,8 @@ def ask_course(
     )
 
     answer = generate_answer(
-        question=question,
-        evidence=evidence
+        question,
+        evidence
     )
 
     return {
@@ -999,7 +1061,10 @@ def test_topic_visual_retrieval():
     print("\nTOPIC-AWARE VIDEO EVIDENCE TEST")
     print("=" * 55)
 
-    for topic in ["while_loop", "for_loop"]:
+    for topic in [
+        "while_loop",
+        "for_loop"
+    ]:
 
         print("\nSelected topic:", topic)
 
