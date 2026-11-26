@@ -1,4 +1,5 @@
-
+import subprocess
+import sys
 import os
 import re
 import sys
@@ -37,12 +38,47 @@ BACKUP_MODEL = "gemini-3.1-flash-lite"
 # 2. LOAD DATABASE AND EMBEDDING MODEL
 # ==================================================
 
+
 @lru_cache(maxsize=1)
 def get_collection():
+
+    DATABASE_PATH.mkdir(parents=True, exist_ok=True)
+
+    db_file = DATABASE_PATH / "chroma.sqlite3"
+
+    # Build the database automatically on a fresh Streamlit Cloud instance
+    if not db_file.exists():
+
+        index_script = BASE_DIR / "ai" / "build_evidence_index.py"
+
+        if not index_script.exists():
+            raise FileNotFoundError(
+                f"Evidence indexing script not found: {index_script}"
+            )
+
+        print("Cloud database not found. Building evidence index...")
+
+        subprocess.run(
+            [sys.executable, str(index_script)],
+            cwd=str(BASE_DIR),
+            check=True
+        )
+
+        print("Cloud evidence indexing completed.")
+
     client = chromadb.PersistentClient(
         path=str(DATABASE_PATH)
     )
-    return client.get_collection(name=COLLECTION_NAME)
+
+    try:
+        return client.get_collection(name=COLLECTION_NAME)
+
+    except Exception as error:
+        raise RuntimeError(
+            "ChromaDB collection could not be loaded. "
+            "Check the Cloud indexing logs."
+        ) from error
+
 
 
 @lru_cache(maxsize=1)
@@ -637,14 +673,23 @@ def build_evidence_context(evidence):
 # 12. GEMINI API WITH FALLBACK
 # ==================================================
 
-def call_gemini(prompt):
-
+    
     api_key = os.getenv("GEMINI_API_KEY")
+
+    # Read Streamlit Cloud secrets if environment variable is unavailable
+    if not api_key:
+        try:
+            import streamlit as st
+            api_key = st.secrets.get("GEMINI_API_KEY")
+        except Exception:
+            api_key = None
 
     if not api_key:
         raise RuntimeError(
-            "GEMINI_API_KEY is missing from .env"
+            "GEMINI_API_KEY is missing. Configure it in .env "
+            "or Streamlit Cloud Secrets."
         )
+
 
     client = genai.Client(
         api_key=api_key
